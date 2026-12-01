@@ -1,4 +1,4 @@
-# enso_modulation_of_methane_analysis.py (EMMA)
+# enso_methane_modulation_analysis.py (EMMA)
 
 2box inversion script for simultaneous optimisation of emissions-lifetime-isotopes-KIE. This is the baseline version of the time-varying two-step inversion; the ENSO manuscript version is a corrected refinement of this script.
 
