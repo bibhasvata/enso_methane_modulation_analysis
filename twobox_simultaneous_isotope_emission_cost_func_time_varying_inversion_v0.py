@@ -20,6 +20,7 @@ TWO-STEP APPROACH:
 Author: Bibhasvata Dasgupta
 """
  
+from logging import config
 import os
 import sys
 import numpy as np
@@ -69,7 +70,7 @@ class InversionConfig:
     lifetime_soil = np.array([188, 188])
     
     # Isotope constants
-    cfact_d13c = 0.012372
+    cfact_d13c = 0.011113
     cfact_dd = 0.00015576
     
     # KIE values
@@ -87,9 +88,9 @@ class InversionConfig:
     obs_sigma_dd = 0.5                 # ← Tighten from 0.5 to 0.1
 
     # ==================== PRIOR UNCERTAINTIES ====================
-    prior_emission_error = 0.35  # Base prior error for emissions (35%), scaled by source fraction
+    prior_emission_error = 0.3  # Base prior error for emissions (35%), scaled by source fraction
     prior_isotope_d13c_error = 2.0
-    prior_isotope_dd_error = 10.0
+    prior_isotope_dd_error = 5.0
     prior_sink_error = 4.0
     
     # ==================== SMOOTHNESS PARAMETERS ====================
@@ -97,7 +98,6 @@ class InversionConfig:
     smoothness_lambda_d13c = 0.1
     smoothness_lambda_dd = 0.01
     smoothness_lambda_sinks = 1.0
-    smoothness_order = 1
     
     # Smoothness order: 1 = first derivative, 2 = second derivative
     smoothness_order = 1  # 2 is usually better (smoother curves)
@@ -1721,10 +1721,22 @@ def plot_results(config, years, emis_post, iso_d13c_post, iso_dd_post, sinks_pos
 
     # ENSO isotope shifts, analogous to plot_isotope_enso_shifts_diff
     plot_isotope_enso_shifts_diff(
-        years=years,
-        iso_d13c_post=iso_d13c_post,
-        iso_dd_post=iso_dd_post,
-        output_dir=output_dir,
+        years, iso_d13c_post, iso_dd_post, output_dir, emis_post=emis_post
+    )
+    plot_isotope_enso_shifts_diff_2(
+        years, iso_d13c_post, iso_dd_post, output_dir, emis_post=emis_post
+    )    
+    sh_prior_iso = {
+        'wetlands': np.asarray(prior_iso_d13c['wetlands'])[..., 0],
+        'pyrogenic': np.asarray(prior_iso_d13c['pyrogenic'])[..., 0],
+    }
+    plot_sh_enso_flux_anomalies(
+        years, emis_post, iso_d13c_post, prior_emissions, output_dir,
+        prior_iso_d13c=prior_iso_d13c,
+    )
+    plot_sh_enso_flux_anomalies_2(
+        years, emis_post, iso_d13c_post, prior_emissions, output_dir,
+        prior_iso_d13c=prior_iso_d13c,
     )
 
     # F4: Optimized timeseries (legacy diagnostic with weighted means and sinks)
@@ -1866,7 +1878,7 @@ def plot_f1_model_data_fit(years, output_prior, output_post, observations, outpu
     plt.tight_layout()
     plt.subplots_adjust(hspace=0)
     plt.savefig(os.path.join(output_dir, 'f1_model_data_fit.png'), dpi=300, bbox_inches='tight')
-    plt.show()
+    plt.close()
     
     print(f"  ✓ Saved: f1_model_data_fit.png")
     print(f"  ✓ Saved: model_and_obs_values_em&iso_varying.csv (from same data as plot)")
@@ -2087,29 +2099,33 @@ def plot_f5_isotopes(years, iso_d13c_post, iso_dd_post, prior_iso_d13c, prior_is
     plt.close()
     print("  ✓ Saved: f5_isotopes.png")
 
-def plot_isotope_enso_shifts_diff(years, iso_d13c_post, iso_dd_post, output_dir):
-    """ENSO isotope shifts (El Niño minus La Niña) from the single posterior run."""
+def plot_isotope_enso_shifts_diff(years, iso_d13c_post, iso_dd_post, output_dir, emis_post=None):
+    """ENSO isotope and emission shifts (El Niño minus La Niña) from the single posterior run."""
     mei_local = load_mei_data(int(years[0]), int(years[-1]))
     phase_by_year = mei_local.set_index('Year')['ENSO_type'].to_dict()
     el_mask = np.array([phase_by_year.get(int(y)) == 'El Niño' for y in years])
     la_mask = np.array([phase_by_year.get(int(y)) == 'La Niña' for y in years])
 
-    fig, axes = plt.subplots(2, 2, figsize=(14, 10))
+    row_configs = [
+        ('d13c', iso_d13c_post, 'δ¹³C (‰)', 'δ¹³C', np.mean),
+        ('dd', iso_dd_post, 'δD (‰)', 'δD', np.mean),
+    ]
+    if emis_post is not None:
+        row_configs.append(('emis', emis_post, 'Emissions (Tg/yr)', 'Emissions', np.sum))
+
+    n_rows = len(row_configs)
+    fig, axes = plt.subplots(n_rows, 2, figsize=(14, 4.7 * n_rows))
     sources = ['wetlands', 'pyrogenic']
     source_labels = ['Wetlands', 'Pyrogenic']
-    isotope_sets = [
-        ('d13c', iso_d13c_post, 'δ¹³C (‰)'),
-        ('dd', iso_dd_post, 'δD (‰)'),
-    ]
 
-    for row, (isotope, iso_dict, iso_label) in enumerate(isotope_sets):
+    for row, (key, data_dict, unit_label, short_label, global_agg) in enumerate(row_configs):
         for col, (source, src_label) in enumerate(zip(sources, source_labels)):
             ax = axes[row, col]
             shifts = []
             p_values = []
 
             for hem_idx, hem_name in enumerate(['SH', 'NH']):
-                vals = iso_dict[source][:, hem_idx]
+                vals = data_dict[source][:, hem_idx]
                 el_vals = vals[el_mask]
                 la_vals = vals[la_mask]
                 if len(el_vals) and len(la_vals):
@@ -2119,7 +2135,7 @@ def plot_isotope_enso_shifts_diff(years, iso_d13c_post, iso_dd_post, output_dir)
                     shifts.append(np.nan)
                     p_values.append(np.nan)
 
-            global_vals = np.mean(iso_dict[source], axis=1)
+            global_vals = global_agg(data_dict[source], axis=1)
             if np.any(el_mask) and np.any(la_mask):
                 global_shift = float(np.mean(global_vals[el_mask]) - np.mean(global_vals[la_mask]))
                 global_p = float(stats.mannwhitneyu(global_vals[el_mask], global_vals[la_mask],
@@ -2133,29 +2149,523 @@ def plot_isotope_enso_shifts_diff(years, iso_d13c_post, iso_dd_post, output_dir)
             positions = np.arange(3)
             colors = ['lightblue', 'lightgreen', 'lightyellow']
             ax.bar(positions, shifts, color=colors, edgecolor='black', linewidth=1.0)
+
+            # Add slight y-axis headroom so outside labels on small bars never clip
+            ymin, ymax = ax.get_ylim()
+            y_span = ymax - ymin
+            ax.set_ylim(ymin - 0.08 * y_span, ymax + 0.08 * y_span)
+            y_span = ax.get_ylim()[1] - ax.get_ylim()[0]
+
+            y_offset = 0.03 * y_span
+            small_thresh = 0.25 * y_span
+
             for pos, shift, p_val in zip(positions, shifts, p_values):
                 if np.isfinite(shift):
-                    y_offset = 0.04 * (ax.get_ylim()[1] - ax.get_ylim()[0])
-                    va = 'top' if shift >= 0 else 'bottom'
                     sig = '*' if np.isfinite(p_val) and p_val < 0.05 else ''
-                    ax.text(pos, shift + (y_offset if shift >= 0 else -y_offset),
-                            f'{shift:.2f}{sig}\np={p_val:.3f}' if np.isfinite(p_val) else f'{shift:.2f}',
-                            ha='center', va=va, fontsize=8)
+                    label = f'{shift:.2f}{sig}\np={p_val:.3f}' if np.isfinite(p_val) else f'{shift:.2f}'
+                    is_small = abs(shift) < small_thresh
+
+                    if shift >= 0:
+                        if is_small:
+                            y_pos, va = shift + y_offset, 'bottom'   # Above top edge (outside)
+                        else:
+                            y_pos, va = shift - y_offset, 'top'      # Below top edge (inside)
+                    else:
+                        if is_small:
+                            y_pos, va = shift - y_offset, 'top'      # Below bottom edge (outside)
+                        else:
+                            y_pos, va = shift + y_offset, 'bottom'   # Above bottom edge (inside)
+
+                    ax.text(pos, y_pos, label, ha='center', va=va, fontsize=8.5, fontweight='bold')
 
             ax.axhline(0, color='black', linestyle='--', linewidth=2, alpha=0.7)
             ax.set_xticks(positions)
             ax.set_xticklabels(['SH', 'NH', 'Global'], fontsize=11)
-            ax.set_ylabel(f'{iso_label} Shift\n(El Niño - La Niña)', fontsize=11)
-            ax.set_title(f'{src_label} {iso_label.split()[0]}', fontsize=12, fontweight='bold')
+            ax.set_ylabel(f'{unit_label} Shift\n(El Niño - La Niña)', fontsize=11)
+            ax.set_title(f'{src_label} {short_label}', fontsize=12, fontweight='bold')
             ax.grid(alpha=0.3, axis='y')
 
-    plt.suptitle('Isotopic Shifts During ENSO (El Niño - La Niña)\n'
-                 'Bars = posterior mean phase difference, * = Mann-Whitney p<0.05',
-                 fontsize=14, fontweight='bold')
-    plt.tight_layout(rect=[0, 0, 1, 0.96])
+    plt.suptitle('Isotopic & Emission Shifts During ENSO (El Niño - La Niña)\n'
+                 'Bars = posterior mean phase difference, * = Mann-Whitney p<0.05\n'
+                 f'Prior Uncertainty: δ¹³C ±{InversionConfig.prior_isotope_d13c_error}‰, δD ±{InversionConfig.prior_isotope_dd_error}‰, emission ±{InversionConfig.prior_emission_error*100:.1f}%, sink ±{InversionConfig.prior_sink_error}%\n'
+                 f'El Niño years: {years[el_mask].tolist()} | La Niña years: {years[la_mask].tolist()}',
+                 fontsize=12, fontweight='bold')
+    plt.tight_layout(rect=[0, 0, 1, 0.98])
     plt.savefig(os.path.join(output_dir, 'enso_isotope_diff.png'), dpi=300, bbox_inches='tight')
     plt.close()
     print("  ✓ Saved: enso_isotope_diff.png")
+
+def plot_isotope_enso_shifts_diff_2(years, iso_d13c_post, iso_dd_post, output_dir, emis_post=None):
+    """ENSO isotope and emission shifts (El Niño minus La Niña, 1994–2022) using emission-weighted global isotope means."""
+    years_arr = np.asarray(years)
+    period_mask = (years_arr >= 1994) & (years_arr <= 2022)
+    years_sub = years_arr[period_mask]
+
+    mei_local = load_mei_data(1994, 2022)
+    phase_by_year = mei_local.set_index('Year')['ENSO_type'].to_dict()
+    el_mask = np.array([phase_by_year.get(int(y)) == 'El Niño' for y in years_sub])
+    la_mask = np.array([phase_by_year.get(int(y)) == 'La Niña' for y in years_sub])
+
+    row_configs = [
+        ('d13c', iso_d13c_post, 'δ¹³C (‰)', 'δ¹³C'),
+        ('dd', iso_dd_post, 'δD (‰)', 'δD'),
+    ]
+    if emis_post is not None:
+        row_configs.append(('emis', emis_post, 'Emissions (Tg/yr)', 'Emissions'))
+
+    n_rows = len(row_configs)
+    fig, axes = plt.subplots(n_rows, 2, figsize=(14, 4.7 * n_rows))
+    sources = ['wetlands', 'pyrogenic']
+    source_labels = ['Wetlands', 'Pyrogenic']
+
+    for row, (key, data_dict, unit_label, short_label) in enumerate(row_configs):
+        for col, (source, src_label) in enumerate(zip(sources, source_labels)):
+            ax = axes[row, col]
+            shifts = []
+            p_values = []
+
+            sub_data = data_dict[source][period_mask]
+
+            for hem_idx, hem_name in enumerate(['SH', 'NH']):
+                vals = sub_data[:, hem_idx]
+                el_vals = vals[el_mask]
+                la_vals = vals[la_mask]
+                if len(el_vals) and len(la_vals):
+                    shifts.append(float(np.mean(el_vals) - np.mean(la_vals)))
+                    p_values.append(float(stats.mannwhitneyu(el_vals, la_vals, alternative='two-sided').pvalue))
+                else:
+                    shifts.append(np.nan)
+                    p_values.append(np.nan)
+
+            # Global time series: sum for emissions, emission-weighted average for isotopes
+            if key == 'emis':
+                global_vals = np.sum(sub_data, axis=1)
+            elif emis_post is not None:
+                sub_emis = emis_post[source][period_mask]
+                emis_total = np.sum(sub_emis, axis=1)
+                global_vals = np.sum(sub_data * sub_emis, axis=1) / emis_total
+            else:
+                global_vals = np.mean(sub_data, axis=1)
+
+            if np.any(el_mask) and np.any(la_mask):
+                global_shift = float(np.mean(global_vals[el_mask]) - np.mean(global_vals[la_mask]))
+                global_p = float(stats.mannwhitneyu(global_vals[el_mask], global_vals[la_mask],
+                                                    alternative='two-sided').pvalue)
+            else:
+                global_shift = np.nan
+                global_p = np.nan
+            shifts.append(global_shift)
+            p_values.append(global_p)
+
+            positions = np.arange(3)
+            colors = ['lightblue', 'lightgreen', 'lightyellow']
+            ax.bar(positions, shifts, color=colors, edgecolor='black', linewidth=1.0)
+
+            # Add slight y-axis headroom so outside labels on small bars never clip
+            ymin, ymax = ax.get_ylim()
+            y_span = ymax - ymin
+            ax.set_ylim(ymin - 0.08 * y_span, ymax + 0.08 * y_span)
+            y_span = ax.get_ylim()[1] - ax.get_ylim()[0]
+
+            y_offset = 0.03 * y_span
+            small_thresh = 0.25 * y_span
+
+            for pos, shift, p_val in zip(positions, shifts, p_values):
+                if np.isfinite(shift):
+                    sig = '*' if np.isfinite(p_val) and p_val < 0.05 else ''
+                    label = f'{shift:.2f}{sig}\np={p_val:.3f}' if np.isfinite(p_val) else f'{shift:.2f}'
+                    is_small = abs(shift) < small_thresh
+
+                    if shift >= 0:
+                        if is_small:
+                            y_pos, va = shift + y_offset, 'bottom'   # Above top edge (outside)
+                        else:
+                            y_pos, va = shift - y_offset, 'top'      # Below top edge (inside)
+                    else:
+                        if is_small:
+                            y_pos, va = shift - y_offset, 'top'      # Below bottom edge (outside)
+                        else:
+                            y_pos, va = shift + y_offset, 'bottom'   # Above bottom edge (inside)
+
+                    ax.text(pos, y_pos, label, ha='center', va=va, fontsize=8.5, fontweight='bold')
+
+            ax.axhline(0, color='black', linestyle='--', linewidth=2, alpha=0.7)
+            ax.set_xticks(positions)
+            ax.set_xticklabels(['SH', 'NH', 'Global'], fontsize=11)
+            ax.set_ylabel(f'{unit_label} Shift\n(El Niño - La Niña)', fontsize=11)
+            ax.set_title(f'{src_label} {short_label}', fontsize=12, fontweight='bold')
+            ax.grid(alpha=0.3, axis='y')
+
+    plt.suptitle('Isotopic & Emission Shifts During ENSO (1994–2022, El Niño - La Niña; Emission-Weighted Global)\n'
+                 'Bars = posterior mean phase difference, * = Mann-Whitney p<0.05\n'
+                 f'Prior Uncertainty: δ¹³C ±{InversionConfig.prior_isotope_d13c_error}‰, δD ±{InversionConfig.prior_isotope_dd_error}‰, emission ±{InversionConfig.prior_emission_error*100:.1f}%, sink ±{InversionConfig.prior_sink_error}%\n'
+                 f'El Niño years: {years_sub[el_mask].tolist()} | La Niña years: {years_sub[la_mask].tolist()}',
+                 fontsize=12, fontweight='bold')
+    plt.tight_layout(rect=[0, 0, 1, 0.98])
+    plt.savefig(os.path.join(output_dir, 'enso_isotope_diff_1994_2022.png'), dpi=300, bbox_inches='tight')
+    plt.close()
+    print("  ✓ Saved: enso_isotope_diff_2.png")
+
+def plot_sh_enso_flux_anomalies(years, emis_post, iso_d13c_post, prior_emissions, output_dir,
+                                prior_iso_d13c=None):
+    """
+    Create a 3-panel SH ENSO and isotopically weighted flux anomaly figure
+    across the full inversion period (no 1994–2022 mask).
+    """
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.colors import LinearSegmentedColormap
+    from mpl_toolkits.axes_grid1.inset_locator import inset_axes
+
+    if prior_iso_d13c is None:
+        prior_iso_d13c = {'wetlands': -58.2, 'pyrogenic': -22.3}
+
+    idx = 0  # SH = hemisphere index 0
+    yr = np.asarray(years, dtype=float)
+    start_year, end_year = int(yr[0]), int(yr[-1])
+
+    def _get_sh_prior_iso(src):
+        val = np.asarray(prior_iso_d13c[src], dtype=float)
+        if val.ndim == 0:
+            return float(val)
+        elif val.ndim == 1:
+            return float(val[idx])
+        return val[:, idx]
+
+    def _detrend(t, v):
+        coeffs = np.polyfit(t, v, 1)
+        return v - np.polyval(coeffs, t)
+
+    # Full time series SH isotopically weighted fluxes (Tg ‰ yr⁻¹)
+    wet_prior_flux = np.asarray(prior_emissions['wetlands'][:, idx], dtype=float) * _get_sh_prior_iso('wetlands')
+    pyr_prior_flux = np.asarray(prior_emissions['pyrogenic'][:, idx], dtype=float) * _get_sh_prior_iso('pyrogenic')
+
+    wet_post_flux = (np.asarray(emis_post['wetlands'][:, idx], dtype=float)
+                     * np.asarray(iso_d13c_post['wetlands'][:, idx], dtype=float))
+    pyr_post_flux = (np.asarray(emis_post['pyrogenic'][:, idx], dtype=float)
+                     * np.asarray(iso_d13c_post['pyrogenic'][:, idx], dtype=float))
+
+    # Detrended anomalies across full period (upward = enhanced emissions)
+    wet_prior_plot = -_detrend(yr, wet_prior_flux)
+    wet_post_plot = -_detrend(yr, wet_post_flux)
+    pyr_prior_plot = -_detrend(yr, pyr_prior_flux)
+    pyr_post_plot = -_detrend(yr, pyr_post_flux)
+
+    # Load annual MEI across full period
+    mei_local = load_mei_data(start_year, end_year)
+    mei_col = 'MEI' if 'MEI' in mei_local.columns else [c for c in mei_local.columns if c not in ('Year', 'ENSO_type')][0]
+    mei_by_year = mei_local.set_index('Year')[mei_col].to_dict()
+    mei_ann = np.array([mei_by_year.get(int(y), np.nan) for y in yr], dtype=float)
+
+    color_wet = '#2ca02c'
+    color_pyro = '#ff7f0e'
+    wet_limit = np.nanmax(np.abs(np.concatenate([wet_prior_plot, wet_post_plot]))) * 1.25
+    pyr_limit = np.nanmax(np.abs(np.concatenate([pyr_prior_plot, pyr_post_plot]))) * 1.25
+
+    fig = plt.figure(figsize=(12, 8))
+    gs = GridSpec(2, 2, figure=fig, height_ratios=[1, 1], hspace=0.30, wspace=0.16)
+    fig.subplots_adjust(left=0.10, right=0.90, top=0.93, bottom=0.09)
+
+    # =========================================================================
+    # PANEL (a): FULL TIME SERIES FLUX ANOMALIES AND MEI BACKGROUND
+    # =========================================================================
+    ax_a = fig.add_subplot(gs[0, :])
+    x_min, x_max = start_year - 1, end_year + 1
+
+    if np.isfinite(mei_ann).sum() >= 2:
+        time_grid = np.linspace(x_min, x_max, 2000)
+        valid_mei = np.isfinite(mei_ann)
+        mei_fine = np.clip(np.interp(time_grid, yr[valid_mei], mei_ann[valid_mei]), -3, 3)
+
+        cmap_mei = LinearSegmentedColormap.from_list(
+            'mei_background', [(0.0, '#2166ac'), (0.5, '#ffffff'), (1.0, '#d6604d')]
+        )
+        mei_norm = plt.Normalize(vmin=-3, vmax=3)
+
+        ax_a.imshow(
+            mei_fine[np.newaxis, :],
+            aspect='auto',
+            extent=[x_min, x_max, -wet_limit, wet_limit],
+            cmap=cmap_mei,
+            norm=mei_norm,
+            alpha=0.35,
+            zorder=0,
+            interpolation='bilinear',
+        )
+
+        cax = inset_axes(ax_a, width='18%', height='7%', loc='upper right', borderpad=1.2)
+        sm = plt.cm.ScalarMappable(cmap=cmap_mei, norm=mei_norm)
+        sm.set_array([])
+        cbar = fig.colorbar(sm, cax=cax, orientation='horizontal')
+        cbar.set_ticks([-2, 0, 2])
+        cbar.set_ticklabels(['-2\n(La Niña)', '0', '2\n(El Niño)'])
+        cbar.ax.tick_params(labelsize=7)
+        cbar.set_label('MEI v2', fontsize=8, labelpad=2)
+
+    ax_a.plot(yr, wet_prior_plot, color=color_wet, lw=2.0, ls='--', alpha=0.60, zorder=3)
+    ax_a.plot(yr, wet_post_plot, color=color_wet, lw=2.0, ls='-', alpha=0.85, zorder=4)
+    ax_a.set_ylabel('Wetland (Tg ‰ yr⁻¹)', fontsize=10, color=color_wet)
+    ax_a.tick_params(axis='y', labelsize=8, colors=color_wet)
+    ax_a.spines['left'].set_edgecolor(color_wet)
+    ax_a.set_ylim(-wet_limit, wet_limit)
+    ax_a.set_xlim(x_min, x_max)
+    ax_a.axhline(0, color='0.4', lw=0.7, ls='--', zorder=2)
+    ax_a.grid(alpha=0.20, zorder=1)
+    ax_a.xaxis.set_major_locator(plt.MultipleLocator(5))
+    ax_a.tick_params(axis='x', labelsize=8)
+
+    ax_ar = ax_a.twinx()
+    ax_ar.patch.set_visible(False)
+    ax_ar.plot(yr, pyr_prior_plot, color=color_pyro, lw=2.0, ls='--', alpha=0.60, zorder=3)
+    ax_ar.plot(yr, pyr_post_plot, color=color_pyro, lw=2.0, ls='-', alpha=0.85, zorder=4)
+    ax_ar.set_ylabel('Pyrogenic (Tg ‰ yr⁻¹)', fontsize=10, color=color_pyro)
+    ax_ar.tick_params(axis='y', labelsize=8, colors=color_pyro)
+    ax_ar.spines['right'].set_edgecolor(color_pyro)
+    ax_ar.set_ylim(-pyr_limit, pyr_limit)
+    ax_ar.axhline(0, color='0.4', lw=0.7, ls='--', zorder=2)
+
+    prior_handle = Line2D([0], [0], color='black', lw=1.8, ls='--', label='Prior')
+    post_handle = Line2D([0], [0], color='black', lw=1.8, ls='-', label='Posterior')
+    ax_a.legend(handles=[prior_handle, post_handle], loc='lower center', fontsize=8,
+                framealpha=0.9, facecolor='lightgray', ncol=2)
+    ax_a.set_title(f'(a) SH −(E × δ¹³C) anomaly relative to linear trend ({start_year}–{end_year})',
+                   fontsize=10, fontweight='bold')
+
+    def _scatter_fit(ax, x, y, label_base, marker, color, fit_ls, filled):
+        valid = np.isfinite(x) & np.isfinite(y)
+        xx, yy = x[valid], y[valid]
+        lr = stats.linregress(xx, yy)
+        r2 = lr.rvalue ** 2
+        p_str = 'p<10$^{-3}$' if lr.pvalue < 1e-3 else f'p={lr.pvalue:.3g}'
+        ax.scatter(xx, yy, s=22, alpha=0.65, marker=marker, edgecolors=color,
+                   facecolors=(color if filled else 'none'), lw=1.2, zorder=3,
+                   label=f'{label_base} (R²={r2:.2f}, {p_str})')
+        x_fit = np.linspace(np.min(xx), np.max(xx), 100)
+        ax.plot(x_fit, lr.intercept + lr.slope * x_fit, color=color, ls=fit_ls, lw=1.6, zorder=2)
+
+    # =========================================================================
+    # PANEL (b): WETLAND SCATTER (FULL PERIOD)
+    # =========================================================================
+    ax_b = fig.add_subplot(gs[1, 0])
+    _scatter_fit(ax_b, mei_ann, wet_prior_plot, 'Prior', 'o', color_wet, '--', False)
+    _scatter_fit(ax_b, mei_ann, wet_post_plot, 'Posterior', 's', color_wet, '-', True)
+    ax_b.axhline(0, color='0.7', lw=0.8, zorder=0)
+    ax_b.axvline(0, color='0.7', lw=0.8, zorder=0)
+    ax_b.grid(alpha=0.25, zorder=0)
+    ax_b.set_xlabel('MEI v2 (annual mean)', fontsize=10)
+    ax_b.set_ylabel('Wetland (Tg ‰ yr⁻¹)', fontsize=10, color=color_wet)
+    ax_b.tick_params(axis='both', labelsize=8)
+    ax_b.tick_params(axis='y', colors=color_wet)
+    ax_b.set_title(f'(b) SH Wetland flux anomaly vs. MEI ({start_year}–{end_year})', fontsize=10, fontweight='bold')
+    ax_b.legend(loc='best', fontsize=8, framealpha=0.75)
+
+    # =========================================================================
+    # PANEL (c): PYROGENIC SCATTER (FULL PERIOD)
+    # =========================================================================
+    ax_c = fig.add_subplot(gs[1, 1])
+    _scatter_fit(ax_c, mei_ann, pyr_prior_plot, 'Prior', 'o', color_pyro, '--', False)
+    _scatter_fit(ax_c, mei_ann, pyr_post_plot, 'Posterior', 's', color_pyro, '-', True)
+    ax_c.axhline(0, color='0.7', lw=0.8, zorder=0)
+    ax_c.axvline(0, color='0.7', lw=0.8, zorder=0)
+    ax_c.grid(alpha=0.25, zorder=0)
+    ax_c.set_xlabel('MEI v2 (annual mean)', fontsize=10)
+    ax_c.set_ylabel('Pyrogenic (Tg ‰ yr⁻¹)', fontsize=10, color=color_pyro)
+    ax_c.tick_params(axis='both', labelsize=8)
+    ax_c.tick_params(axis='y', colors=color_pyro)
+    ax_c.yaxis.set_label_position('right')
+    ax_c.yaxis.tick_right()
+    ax_c.set_title(f'(c) SH Pyrogenic flux anomaly vs. MEI ({start_year}–{end_year})', fontsize=10, fontweight='bold')
+    ax_c.legend(loc='best', fontsize=8, framealpha=0.75)
+
+    out_path = os.path.join(output_dir, 'figure1_v06_SH.png')
+    fig.savefig(out_path, dpi=300, bbox_inches='tight')
+    plt.close(fig)
+    print("  ✓ Saved: figure1_v06_SH.png")
+
+def plot_sh_enso_flux_anomalies_2(years, emis_post, iso_d13c_post, prior_emissions, output_dir,
+                                  prior_iso_d13c=None, mask_start=1994, mask_end=2022):
+    """
+    Create a 3-panel SH ENSO and isotopically weighted flux anomaly figure:
+    - Panel (a) shows the ENTIRE time series without trimming the x-axis, with
+      spin-up (<1994) and spin-down (>2022) shaded in grey.
+    - Panels (b) and (c) detrend and regress ONLY on the 1994–2022 masked data.
+    """
+    from matplotlib.gridspec import GridSpec
+    from matplotlib.colors import LinearSegmentedColormap
+    from mpl_toolkits.axes_grid1.inset_locator import inset_axes
+
+    if prior_iso_d13c is None:
+        prior_iso_d13c = {'wetlands': -58.2, 'pyrogenic': -22.3}
+
+    idx = 0  # SH = hemisphere index 0
+    yr = np.asarray(years, dtype=float)
+    start_year, end_year = int(yr[0]), int(yr[-1])
+    mask = (yr >= mask_start) & (yr <= mask_end)
+
+    def _get_sh_prior_iso(src):
+        val = np.asarray(prior_iso_d13c[src], dtype=float)
+        if val.ndim == 0:
+            return float(val)
+        elif val.ndim == 1:
+            return float(val[idx])
+        return val[:, idx]
+
+    def _detrend_masked(t, v, m):
+        coeffs = np.polyfit(t[m], v[m], 1)
+        return v - np.polyval(coeffs, t)
+
+    # Full time series SH isotopically weighted fluxes (Tg ‰ yr⁻¹)
+    wet_prior_flux = np.asarray(prior_emissions['wetlands'][:, idx], dtype=float) * _get_sh_prior_iso('wetlands')
+    pyr_prior_flux = np.asarray(prior_emissions['pyrogenic'][:, idx], dtype=float) * _get_sh_prior_iso('pyrogenic')
+
+    wet_post_flux = (np.asarray(emis_post['wetlands'][:, idx], dtype=float)
+                     * np.asarray(iso_d13c_post['wetlands'][:, idx], dtype=float))
+    pyr_post_flux = (np.asarray(emis_post['pyrogenic'][:, idx], dtype=float)
+                     * np.asarray(iso_d13c_post['pyrogenic'][:, idx], dtype=float))
+
+    # Detrended anomalies (upward = enhanced emissions)
+    wet_prior_plot = -_detrend_masked(yr, wet_prior_flux, mask)
+    wet_post_plot = -_detrend_masked(yr, wet_post_flux, mask)
+    pyr_prior_plot = -_detrend_masked(yr, pyr_prior_flux, mask)
+    pyr_post_plot = -_detrend_masked(yr, pyr_post_flux, mask)
+
+    # Load annual MEI across full period
+    mei_local = load_mei_data(start_year, end_year)
+    mei_col = 'MEI' if 'MEI' in mei_local.columns else [c for c in mei_local.columns if c not in ('Year', 'ENSO_type')][0]
+    mei_by_year = mei_local.set_index('Year')[mei_col].to_dict()
+    mei_ann = np.array([mei_by_year.get(int(y), np.nan) for y in yr], dtype=float)
+
+    color_wet = '#2ca02c'
+    color_pyro = '#ff7f0e'
+    wet_limit = np.nanmax(np.abs(np.concatenate([wet_prior_plot, wet_post_plot]))) * 1.25
+    pyr_limit = np.nanmax(np.abs(np.concatenate([pyr_prior_plot, pyr_post_plot]))) * 1.25
+
+    fig = plt.figure(figsize=(12, 8))
+    gs = GridSpec(2, 2, figure=fig, height_ratios=[1, 1], hspace=0.30, wspace=0.16)
+    fig.subplots_adjust(left=0.10, right=0.90, top=0.93, bottom=0.09)
+
+    # =========================================================================
+    # PANEL (a): FULL TIME SERIES FLUX ANOMALIES AND MEI BACKGROUND
+    # =========================================================================
+    ax_a = fig.add_subplot(gs[0, :])
+    x_min, x_max = start_year - 1, end_year + 1
+
+    if np.isfinite(mei_ann).sum() >= 2:
+        time_grid = np.linspace(x_min, x_max, 2000)
+        valid_mei = np.isfinite(mei_ann)
+        mei_fine = np.clip(np.interp(time_grid, yr[valid_mei], mei_ann[valid_mei]), -3, 3)
+
+        cmap_mei = LinearSegmentedColormap.from_list(
+            'mei_background', [(0.0, '#2166ac'), (0.5, '#ffffff'), (1.0, '#d6604d')]
+        )
+        mei_norm = plt.Normalize(vmin=-3, vmax=3)
+
+        ax_a.imshow(
+            mei_fine[np.newaxis, :],
+            aspect='auto',
+            extent=[x_min, x_max, -wet_limit, wet_limit],
+            cmap=cmap_mei,
+            norm=mei_norm,
+            alpha=0.35,
+            zorder=0,
+            interpolation='bilinear',
+        )
+
+        cax = inset_axes(ax_a, width='18%', height='7%', loc='upper right', borderpad=1.2)
+        sm = plt.cm.ScalarMappable(cmap=cmap_mei, norm=mei_norm)
+        sm.set_array([])
+        cbar = fig.colorbar(sm, cax=cax, orientation='horizontal')
+        cbar.set_ticks([-2, 0, 2])
+        cbar.set_ticklabels(['-2\n(La Niña)', '0', '2\n(El Niño)'])
+        cbar.ax.tick_params(labelsize=7)
+        cbar.set_label('MEI v2', fontsize=8, labelpad=2)
+
+    # Grey shading outside the 1994–2022 masked period (spin-up and spin-down)
+    if x_min < mask_start:
+        ax_a.axvspan(x_min, min(mask_start, x_max), facecolor='grey', alpha=0.30,
+                     edgecolor='none', zorder=1.5, label='_nolegend_')
+    if x_max > mask_end:
+        ax_a.axvspan(max(mask_end, x_min), x_max, facecolor='grey', alpha=0.30,
+                     edgecolor='none', zorder=1.5, label='_nolegend_')
+
+    ax_a.plot(yr, wet_prior_plot, color=color_wet, lw=2.0, ls='--', alpha=0.60, zorder=3)
+    ax_a.plot(yr, wet_post_plot, color=color_wet, lw=2.0, ls='-', alpha=0.85, zorder=4)
+    ax_a.set_ylabel('Wetland (Tg ‰ yr⁻¹)', fontsize=10, color=color_wet)
+    ax_a.tick_params(axis='y', labelsize=8, colors=color_wet)
+    ax_a.spines['left'].set_edgecolor(color_wet)
+    ax_a.set_ylim(-wet_limit, wet_limit)
+    ax_a.set_xlim(x_min, x_max)
+    ax_a.axhline(0, color='0.4', lw=0.7, ls='--', zorder=2)
+    ax_a.grid(alpha=0.20, zorder=1)
+    ax_a.xaxis.set_major_locator(plt.MultipleLocator(5))
+    ax_a.tick_params(axis='x', labelsize=8)
+
+    ax_ar = ax_a.twinx()
+    ax_ar.patch.set_visible(False)
+    ax_ar.plot(yr, pyr_prior_plot, color=color_pyro, lw=2.0, ls='--', alpha=0.60, zorder=3)
+    ax_ar.plot(yr, pyr_post_plot, color=color_pyro, lw=2.0, ls='-', alpha=0.85, zorder=4)
+    ax_ar.set_ylabel('Pyrogenic (Tg ‰ yr⁻¹)', fontsize=10, color=color_pyro)
+    ax_ar.tick_params(axis='y', labelsize=8, colors=color_pyro)
+    ax_ar.spines['right'].set_edgecolor(color_pyro)
+    ax_ar.set_ylim(-pyr_limit, pyr_limit)
+    ax_ar.axhline(0, color='0.4', lw=0.7, ls='--', zorder=2)
+
+    prior_handle = Line2D([0], [0], color='black', lw=1.8, ls='--', label='Prior')
+    post_handle = Line2D([0], [0], color='black', lw=1.8, ls='-', label='Posterior')
+    ax_a.legend(handles=[prior_handle, post_handle], loc='lower center', fontsize=8,
+                framealpha=0.9, facecolor='lightgray', ncol=2)
+    ax_a.set_title(f'(a) SH −(E × δ¹³C) anomaly relative to {mask_start}–{mask_end} linear trend',
+                   fontsize=10, fontweight='bold')
+
+    def _scatter_fit(ax, x, y, label_base, marker, color, fit_ls, filled):
+        valid = np.isfinite(x) & np.isfinite(y)
+        xx, yy = x[valid], y[valid]
+        lr = stats.linregress(xx, yy)
+        r2 = lr.rvalue ** 2
+        p_str = 'p<10$^{-3}$' if lr.pvalue < 1e-3 else f'p={lr.pvalue:.3g}'
+        ax.scatter(xx, yy, s=22, alpha=0.65, marker=marker, edgecolors=color,
+                   facecolors=(color if filled else 'none'), lw=1.2, zorder=3,
+                   label=f'{label_base} (R²={r2:.2f}, {p_str})')
+        x_fit = np.linspace(np.min(xx), np.max(xx), 100)
+        ax.plot(x_fit, lr.intercept + lr.slope * x_fit, color=color, ls=fit_ls, lw=1.6, zorder=2)
+
+    # =========================================================================
+    # PANEL (b): WETLAND SCATTER (1994–2022 MASKED)
+    # =========================================================================
+    ax_b = fig.add_subplot(gs[1, 0])
+    _scatter_fit(ax_b, mei_ann[mask], wet_prior_plot[mask], 'Prior', 'o', color_wet, '--', False)
+    _scatter_fit(ax_b, mei_ann[mask], wet_post_plot[mask], 'Posterior', 's', color_wet, '-', True)
+    ax_b.axhline(0, color='0.7', lw=0.8, zorder=0)
+    ax_b.axvline(0, color='0.7', lw=0.8, zorder=0)
+    ax_b.grid(alpha=0.25, zorder=0)
+    ax_b.set_xlabel('MEI v2 (annual mean)', fontsize=10)
+    ax_b.set_ylabel('Wetland (Tg ‰ yr⁻¹)', fontsize=10, color=color_wet)
+    ax_b.tick_params(axis='both', labelsize=8)
+    ax_b.tick_params(axis='y', colors=color_wet)
+    ax_b.set_title(f'(b) SH Wetland flux anomaly vs. MEI ({mask_start}–{mask_end})', fontsize=10, fontweight='bold')
+    ax_b.legend(loc='best', fontsize=8, framealpha=0.75)
+
+    # =========================================================================
+    # PANEL (c): PYROGENIC SCATTER (1994–2022 MASKED)
+    # =========================================================================
+    ax_c = fig.add_subplot(gs[1, 1])
+    _scatter_fit(ax_c, mei_ann[mask], pyr_prior_plot[mask], 'Prior', 'o', color_pyro, '--', False)
+    _scatter_fit(ax_c, mei_ann[mask], pyr_post_plot[mask], 'Posterior', 's', color_pyro, '-', True)
+    ax_c.axhline(0, color='0.7', lw=0.8, zorder=0)
+    ax_c.axvline(0, color='0.7', lw=0.8, zorder=0)
+    ax_c.grid(alpha=0.25, zorder=0)
+    ax_c.set_xlabel('MEI v2 (annual mean)', fontsize=10)
+    ax_c.set_ylabel('Pyrogenic (Tg ‰ yr⁻¹)', fontsize=10, color=color_pyro)
+    ax_c.tick_params(axis='both', labelsize=8)
+    ax_c.tick_params(axis='y', colors=color_pyro)
+    ax_c.yaxis.set_label_position('right')
+    ax_c.yaxis.tick_right()
+    ax_c.set_title(f'(c) SH Pyrogenic flux anomaly vs. MEI ({mask_start}–{mask_end})', fontsize=10, fontweight='bold')
+    ax_c.legend(loc='best', fontsize=8, framealpha=0.75)
+
+    out_path = os.path.join(output_dir, f'figure1_v06_SH_{mask_start}_{mask_end}.png')
+    fig.savefig(out_path, dpi=300, bbox_inches='tight')
+    plt.close(fig)
+    print(f"  ✓ Saved: figure1_v06_SH_{mask_start}_{mask_end}.png")
 
 def plot_f4_optimized_timeseries(
     years,
