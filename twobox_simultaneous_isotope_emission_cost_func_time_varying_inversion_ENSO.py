@@ -1,30 +1,99 @@
 """
+# twobox_simultaneous_isotope_emission_cost_func_time_varying_inversion_ENSO.py (ENSO run)
+
+2box inversion script for simultaneous optimisation of emissions-lifetime-isotopes-KIE, with an ENSO phase analysis of the posterior.
+
 COMPLETE TWO-BOX CH4 INVERSION WITH TIME-VARYING EMISSIONS AND ISOTOPES
 
 This script implements a full atmospheric CH4 inversion that optimizes:
-- Time-varying emissions E(t) for 5 sources × 2 hemispheres (45 years)
+- Time-varying emissions E(t) for 5 sources × 2 hemispheres (45 years, 1980-2024)
 - Time-varying isotopic signatures δ¹³C(t), δD(t) for each source × hemisphere
+- Time-varying sink perturbations for OH, stratosphere, and soil (percent anomalies)
 
 State vector per year t:
   x(t) = [E_wet_sh(t), E_wet_nh(t), E_agri_sh(t), E_agri_nh(t), ...,
-          δ¹³C_wet_sh(t), δ¹³C_wet_nh(t), ..., δD_wet_sh(t), δD_wet_nh(t), ...]
+          δ¹³C_wet_sh(t), δ¹³C_wet_nh(t), ..., δD_wet_sh(t), δD_wet_nh(t), ...,
+          sink_OH_sh(t), sink_OH_nh(t), sink_strat_sh(t), ..., sink_soil_nh(t)]
 
 Total state vector: 45 years × (10 emissions + 10 δ¹³C + 10 δD + 6 sinks) = 45 × 36
 
 Cost function: J(x) = (y - F(x))ᵀ S_y⁻¹ (y - F(x)) + (x - x_a)ᵀ S_a⁻¹ (x - x_a)
 
 TWO-STEP APPROACH:
-  Step 1: Optimize emissions only with CH4 observations (tight isotope constraints)
-  Step 2: Optimize isotopes with full multi-tracer data (tight CH4 constraints)
+  Step 1: Optimize emissions + sinks only with CH4 observations (3 iterations, tight isotope constraints)
+  Step 2: Optimize isotopes with full multi-tracer data (up to 5 iterations, tight CH4 constraints)
 
-Three changes:
-1. Every source may now move by at least 10 Tg yr⁻¹, however small its inventory is.
-2. Methane is held at 0.1 ppb in both steps, so an emission change that methane can see cannot be thrown away.
-3. The isotope step is split. First the emissions are adjusted with the signatures locked. Then the signatures are adjusted
-with the emissions locked, and they can only fit whatever the emissions did not already explain. The emission smoothness 
-weight is 1 instead of 10.
+## Smoothing Methodology
 
-Author: Bibhasvata Dasgupta
+When you have 45 years of CH4 emissions to estimate and only sparse atmospheric observations to constrain them, the inversion is mathematically under-determined. Without an additional constraint, the solver can satisfy the observations by producing emission time series that jump wildly from year to year, because many such spiky solutions fit the data equally well. Physically, no real source behaves that way. The smoothing constraint says: prefer solutions where parameters change gradually over time.
+
+### The difference operator D
+
+The heart of the smoothing is a matrix D, built by `build_smoothness_matrix`. It is set up so that when multiplied by the state vector it computes year-to-year differences for every parameter.
+
+- Order 1 (first difference, what is used here via `smoothness_order = 1`): for each consecutive pair of years, D computes x[year+1] − x[year]. A large value means the parameter jumped between years.
+- Order 2 (second difference, available but not active): D computes x[year−1] − 2×x[year] + x[year+1], a discrete second derivative that measures how much the trajectory is curving. Penalising this prevents jumps and sharp turns.
+
+D is built separately for emissions, δ¹³C, δD, and sinks, because each group lives at different positions in the state vector (indices 0-9, 10-19, 20-29, 30-35 within each year block).
+
+### The smoothness cost term
+
+Rather than baking smoothness into the prior covariance matrix (an older approach retained in `construct_temporal_prior_covariance` but no longer used), the active method adds a separate penalty term to the cost function:
+
+  J_smooth = Σ_k λ_k × ‖ D_k (x − x_prior) / σ_k ‖²
+
+Piece by piece:
+- x − x_prior is the departure from the prior. Smoothing applies to the departure, not the raw values, so a spiky prior is not penalised, only added spikiness.
+- D × (x − x_prior) gives the year-to-year changes (or curvatures) of the departures.
+- Dividing by σ_k makes the penalty dimensionless and comparable across emissions (Tg/yr), δ¹³C (‰), δD (‰), and sink anomalies (%).
+- Multiplying by λ_k controls how strongly roughness is penalised.
+
+Separate λ weights (from `InversionConfig`):
+- Emissions: λ = 10 (strongest smoothing)
+- δ¹³C signatures: λ = 0.1
+- δD signatures: λ = 0.01 (mildest)
+- Sinks: λ = 1.0 (moderate)
+
+In each Gauss-Newton iteration: J_total = J_observations + J_prior + J_smooth, with analytic gradient ∂J_smooth/∂x = 2λ Dᵀ (D(x − x_prior)) / σ² in `compute_smoothness_penalty`.
+
+### Consistent σ handling (what makes this version the reference implementation)
+
+This version factors the scale handling out of the penalty routine into two shared helpers:
+
+- `get_smoothness_scales` derives σ for each group once: the emission scale is `prior_emission_error × mean positive prior emission` (Tg/yr), while δ¹³C, δD, and sinks use their prior errors directly.
+- `smoothness_hessian` builds the Hessian contribution 2 λ_k DᵀD / σ_k² for all four groups using the exact same scales as the cost and the gradient.
+
+This closes a scaling inconsistency: the Gauss-Newton Hessian must divide by σ² just like the cost and gradient. Omitting it shortens the emission update step by σ² (about 385 at the baseline prior-emission error), which makes the smoothness constraint act far more strongly on the emissions than the λ = 10 weight alone implies. Here the cost, gradient, and Hessian all share `get_smoothness_scales`, so the penalty behaves as written.
+
+### Backtracking line search
+
+Both steps use a strict backtracking line search: a full Gauss-Newton step is proposed, halved up to 5 times, and accepted only if the total cost (observations + prior + smoothness) actually decreases. If no trial step reduces the cost, the step is rejected outright ("Line search failed; step rejected") and the iterate is left unchanged. This guarantees monotone cost descent, unlike a for/else construct that falls through and accepts the last untested half-step.
+
+## ENSO Analysis
+
+After the inversion, the posterior is analysed for an ENSO signal:
+
+- `load_mei_data` reads the MEI v2 index (meiv2.data.txt), melts the bimonthly columns into a monthly series, and averages to annual means. Years are classified by annual MEI: El Niño if MEI > 0.5, La Niña if MEI < −0.5, otherwise neutral; years with |MEI| ≥ 0.5 count as ENSO years.
+- `shade_enso` overlays every time-series figure with light red shading on El Niño years and light blue on La Niña years. Grey shading marks the spin-up (before 1994) and spin-down (after 2022) periods that are excluded from interpretation.
+- `plot_isotope_enso_shifts_diff` computes mean El Niño minus La Niña differences of the posterior δ¹³C, δD, and emissions for wetlands and pyrogenic sources, per hemisphere and globally, with Mann-Whitney U significance tests (asterisk for p < 0.05).
+- `plot_isotope_enso_shifts_diff_2` repeats the analysis restricted to 1994-2022 and uses emission-weighted global isotope means instead of simple averages.
+- `plot_sh_enso_flux_anomalies` and `plot_sh_enso_flux_anomalies_2` build 3-panel Southern Hemisphere figures of ENSO-conditioned and isotopically weighted flux anomalies, regressed against the MEI.
+
+## Inputs
+
+Paths are hard-coded to the ENSO manuscript working directory and must be adjusted before running elsewhere:
+- Prior emissions: CAMS inventory files `v2_{source}.txt` (time, SH, NH), interpolated to 1980-2024
+- Observations: `SH_ch4.txt`, `NH_ch4.txt`, `SH_d13c-ch4.txt`, `NH_d13c-ch4.txt`, `SH_dd-ch4.txt`, `NH_dd-ch4.txt`, annualised and offset by fixed latitudinal gradients
+- MEI v2: `meiv2.data.txt`
+
+## Outputs (saved to the results directory)
+
+- CSVs: per-source prior/posterior emissions and isotopes, tidy lifetime table, model-data comparison, and the F1/F3 CSV exports
+- Figures: `f1_model_data_fit.png`, `f2_emissions_prior_vs_posterior.png`, `f3_hemispheric_emissions.png`, `f5_isotopes.png`, `f4_optimized_timeseries`, `enso_isotope_diff.png`, `enso_isotope_diff_2.png`, and the SH flux anomaly panels, all with ENSO shading
+
+## Author
+
+Bibhasvata Dasgupta
 """
  
 from logging import config
