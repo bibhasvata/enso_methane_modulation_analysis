@@ -45,16 +45,6 @@ with x − x_prior the departure from the prior (so prior spikiness is not penal
 
 The gradient ∂J_smooth/∂x = 2λ Dᵀ (D(x − x_prior)) / σ² is computed analytically in `compute_smoothness_penalty` and added to the Gauss-Newton gradient; the Hessian contribution 2λ DᵀD is added to the left-hand side of the normal equations.
 
-## Differences from the ENSO manuscript version
-
-The ENSO version keeps the science identical but fixes three numerical issues in this baseline:
-
-1. Hessian σ² scaling. Here the σ normalisation of the smoothness penalty is computed inline inside `compute_smoothness_penalty` (the emission scale is derived locally as `prior_emission_error × mean positive prior emission`), and the Hessian added to the normal equations is 2λ DᵀD without dividing by σ², while the gradient does divide by σ. The cost, gradient, and Hessian therefore disagree about the strength of the smoothness constraint, and the emission update step is shortened by σ² (about 385 at the baseline prior-emission error). The ENSO version factors the scales into `get_smoothness_scales` and `smoothness_hessian` so all three terms share the same σ.
-2. Step 1 line search. Here Step 1 accepts the full Gauss-Newton step unconditionally. The ENSO version adds a backtracking line search to Step 1 as well.
-3. Step 2 line search fallback. Here the for/else construct accepts the last (most-halved) trial step even when no trial reduced the cost, so the cost can increase within an iteration. The ENSO version rejects the step outright when the line search fails, guaranteeing monotone cost descent.
-
-Diagnostics, plotting, and outputs are otherwise the same in both versions.
-
 ## Inputs
 
 Paths are hard-coded to the author's working directory and must be adjusted before running elsewhere:
